@@ -274,3 +274,82 @@ func TestWriteTextNoResponse(t *testing.T) {
 		t.Errorf("got %v, want success without IDs", got)
 	}
 }
+
+func TestRunIRCGracefulShutdown(t *testing.T) {
+	cconn, sconn := net.Pipe()
+	t.Cleanup(func() { _ = sconn.Close() })
+
+	b := &Backend{
+		targetNick:        "bot",
+		nickCheckDuration: time.Hour,
+		lastNickCheck:     time.Now(),
+		logger:            zerolog.Nop(),
+		outputStream:      make(chan *pb.ChatEvent, 10),
+	}
+	b.irc = ircx.NewClient(cconn, ircx.Config{
+		Nick:      "bot",
+		User:      "bot",
+		Name:      "bot",
+		Handler:   ircx.HandlerFunc(b.ircHandler),
+		SendBurst: -1,
+	})
+
+	quits := make(chan string, 1)
+	registered := make(chan struct{})
+	go func() {
+		r := bufio.NewReader(sconn)
+		for {
+			line, err := r.ReadString('\n')
+			if err != nil {
+				return
+			}
+			line = strings.TrimSpace(line)
+			m, err := irc.ParseMessage(line)
+			if err != nil {
+				continue
+			}
+			switch m.Command {
+			case "CAP":
+				if m.Params[0] == "LS" {
+					_, _ = sconn.Write([]byte(":srv CAP * LS :\r\n"))
+				} else if m.Params[0] == "END" {
+					_, _ = sconn.Write([]byte(":srv 001 bot :Welcome\r\n"))
+					close(registered)
+				}
+			case "QUIT":
+				quits <- line
+				return
+			}
+		}
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errc := make(chan error, 1)
+	go func() { errc <- b.runIRC(ctx) }()
+
+	select {
+	case <-registered:
+	case <-time.After(testTimeout):
+		t.Fatal("timed out waiting for registration")
+	}
+
+	cancel()
+
+	select {
+	case got := <-quits:
+		if got != "QUIT :Shutting down" {
+			t.Errorf("server received %q, want %q", got, "QUIT :Shutting down")
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("timed out waiting for QUIT")
+	}
+
+	select {
+	case err := <-errc:
+		if err != nil {
+			t.Errorf("runIRC() = %v, want nil", err)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("timed out waiting for runIRC to exit")
+	}
+}

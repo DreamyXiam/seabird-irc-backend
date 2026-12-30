@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/mattn/go-isatty"
@@ -80,7 +83,10 @@ func main() {
 		logger.Fatal().Err(err).Msg("failed to load backend")
 	}
 
-	err = backend.Run()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	err = backend.RunContext(ctx)
 	if err != nil {
 		logger.Fatal().Err(err).Msg("failed to run backend")
 	}

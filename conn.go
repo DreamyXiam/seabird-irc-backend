@@ -19,7 +19,10 @@ import (
 	"github.com/seabird-chat/seabird-irc-backend/internal/ircx/sasl"
 )
 
-const connectTimeout = 15 * time.Second
+const (
+	connectTimeout  = 15 * time.Second
+	shutdownTimeout = 5 * time.Second
+)
 
 type IRCConfig struct {
 	IRCHost           string
@@ -403,20 +406,57 @@ func (b *Backend) runGrpc(ctx context.Context) error {
 		b.handleIngest(ctx)
 
 		// If the context exited, we're shutting down
-		err := ctx.Err()
-		if err != nil {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 
-		time.Sleep(5 * time.Second)
+		timer := time.NewTimer(5 * time.Second)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		}
 	}
 }
 
-func (b *Backend) Run() error {
-	errGroup, ctx := errgroup.WithContext(context.Background())
+func (b *Backend) runIRC(ctx context.Context) error {
+	ircCtx, cancelIRC := context.WithCancel(context.Background())
+	defer cancelIRC()
 
-	errGroup.Go(func() error { return b.runGrpc(ctx) })
-	errGroup.Go(func() error { return b.irc.Run(ctx) })
+	stop := context.AfterFunc(ctx, func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		if err := b.irc.Quit(shutdownCtx, "Shutting down"); err != nil {
+			cancelIRC()
+		}
+	})
+	defer stop()
+
+	return b.irc.Run(ircCtx)
+}
+
+func (b *Backend) Run() error {
+	return b.RunContext(context.Background())
+}
+
+// RunContext runs the backend until the IRC connection drops or ctx is done.
+// When ctx is canceled, it sends a QUIT message and closes the connection
+// gracefully, returning nil.
+func (b *Backend) RunContext(ctx context.Context) error {
+	grpcCtx, cancelGrpc := context.WithCancel(ctx)
+	defer cancelGrpc()
+
+	errGroup := new(errgroup.Group)
+
+	errGroup.Go(func() error {
+		_ = b.runGrpc(grpcCtx)
+		return nil
+	})
+	errGroup.Go(func() error {
+		defer cancelGrpc()
+		return b.runIRC(ctx)
+	})
 
 	return errGroup.Wait()
 }

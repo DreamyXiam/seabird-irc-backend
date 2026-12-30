@@ -297,6 +297,47 @@ func TestSendAndShutdown(t *testing.T) {
 	}
 }
 
+func TestQuit(t *testing.T) {
+	tests := []struct {
+		name   string
+		reason string
+		want   string
+	}{
+		{name: "with reason", reason: "Shutting down", want: "QUIT :Shutting down"},
+		{name: "without reason", reason: "", want: "QUIT"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newFakeServer(t, Config{})
+			s.register()
+
+			ctx := context.Background()
+			quit := make(chan error, 1)
+			go func() { quit <- s.client.Quit(ctx, tt.reason) }()
+
+			s.expect(tt.want)
+
+			if _, err := s.r.ReadString('\n'); !errors.Is(err, io.EOF) {
+				t.Errorf("read after quit = %v, want EOF", err)
+			}
+
+			if err := <-quit; err != nil {
+				t.Errorf("Quit() = %v", err)
+			}
+
+			if err := s.wait(); err != nil {
+				t.Errorf("Run() = %v, want nil", err)
+			}
+
+			// Calling Quit again after close is a no-op.
+			if err := s.client.Quit(ctx, tt.reason); err != nil {
+				t.Errorf("second Quit() = %v, want nil", err)
+			}
+		})
+	}
+}
+
 func TestSendInvalid(t *testing.T) {
 	s := newFakeServer(t, Config{})
 	s.register()

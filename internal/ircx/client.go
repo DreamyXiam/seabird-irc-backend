@@ -329,6 +329,34 @@ func (c *Client) Shutdown(ctx context.Context) error {
 	}
 }
 
+// Quit sends a QUIT message with reason (if non-empty) directly without
+// waiting on send pacing, then closes the connection. If ctx is done
+// before Run exits, it returns ctx.Err(). Run returns nil after a quit.
+func (c *Client) Quit(ctx context.Context, reason string) error {
+	c.shutdown.Store(true)
+
+	select {
+	case <-c.done:
+		return nil
+	default:
+	}
+
+	msg := &irc.Message{Command: "QUIT"}
+	if reason != "" {
+		msg.Params = []string{reason}
+	}
+
+	_ = c.write(msg)
+	_ = c.conn.Close()
+
+	select {
+	case <-c.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // Run registers with the server and processes messages until the
 // connection ends, ctx is done, or Shutdown is called. It may only be
 // called once.
